@@ -21,7 +21,7 @@
 
 import { Hono } from "hono";
 import { v4 as uuidv4 } from "uuid";
-import { QuizAnswerSchema, QuizNextQuerySchema } from "@study-tutor/shared";
+import { QuizAnswerSchema, QuizNextQuerySchema, QuizScoreUpdateSchema } from "@study-tutor/shared";
 import { authMiddleware } from "../auth/middleware.js";
 import { Mastery, calcNewMasteryScore } from "../models/Mastery.js";
 import { IngestJob, type IIngestFile } from "../models/IngestJob.js";
@@ -152,7 +152,7 @@ quizRoutes.get("/next", async (c) => {
 
     let chunks: RetrievedChunk[];
     try {
-      const result = await retrieve(targetConcept, user.githubId, embedder, fileName);
+      const result = await retrieve(targetConcept, user.githubId, embedder, { fileName, subject });
       chunks = result.chunks;
     } catch (retrieveErr) {
       if (retrieveErr instanceof ProviderAuthError || retrieveErr instanceof ProviderError) {
@@ -281,7 +281,7 @@ quizRoutes.get("/next-context", async (c) => {
     const embedder = getQueryEmbeddingProvider({ ...user.providerConfig, userId: user.githubId });
     let chunks: RetrievedChunk[];
     try {
-      const result = await retrieve(targetConcept, user.githubId, embedder, fileName);
+      const result = await retrieve(targetConcept, user.githubId, embedder, { fileName, subject });
       chunks = result.chunks;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -316,9 +316,15 @@ quizRoutes.get("/next-context", async (c) => {
 quizRoutes.post("/answer-update", async (c) => {
   const user = c.var.user;
   try {
-    const body = await c.req.json();
-    const { concept, masteryBefore, score } = body;
+    const bodyResult = QuizScoreUpdateSchema.safeParse(await c.req.json());
+    if (!bodyResult.success) {
+      return c.json({ error: "Invalid request", details: bodyResult.error.flatten() }, 400);
+    }
+    const { concept, score } = bodyResult.data;
 
+    // Old score comes from the DB, not the client
+    const doc = await Mastery.findOne({ userId: user.githubId, concept }).lean();
+    const masteryBefore = doc?.score ?? 0.5;
     const newScore = calcNewMasteryScore(masteryBefore, score);
 
     await Mastery.updateOne(
@@ -331,6 +337,7 @@ quizRoutes.post("/answer-update", async (c) => {
     );
 
     return c.json({
+      masteryBefore,
       masteryAfter: newScore,
       delta: Number((newScore - masteryBefore).toFixed(4)),
     });

@@ -73,6 +73,7 @@ export interface ChatRequest {
   query: string;
   mode: ChatMode;
   subject?: string;
+  fileName?: string;
 }
 
 // ── SSE event shapes (chat stream) ────────────────────────────────────────────

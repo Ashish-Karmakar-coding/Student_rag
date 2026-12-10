@@ -17,6 +17,7 @@ import { getNextQuestion, submitAnswer, getNextQuestionContext, submitQuizScoreU
 import { ollamaComplete } from "../../../lib/useOllama";
 import { getMasteryColor, invalidateMastery, useMastery } from "../../../lib/useMastery";
 import { useFiles } from "../../../lib/useFiles";
+import { ScopeSelect, parseScope } from "../../../lib/ScopeSelect";
 import { useSettings } from "../../../lib/useSettings";
 import type { QuizNextResponse, QuizAnswerResponse } from "@study-tutor/shared";
 
@@ -32,7 +33,7 @@ export default function QuizPage() {
   const [result, setResult] = useState<QuizAnswerResponse | null>(null);
   const [hintVisible, setHintVisible] = useState(false);
 
-  const [selectedFile, setSelectedFile] = useState("");
+  const [selectedScope, setSelectedScope] = useState("");
 
   const { files } = useFiles();
   const { settings } = useSettings();
@@ -49,8 +50,7 @@ export default function QuizPage() {
     setResult(null);
     setHintVisible(false);
     try {
-      const params: any = {};
-      if (selectedFile) params.fileName = selectedFile;
+      const params = parseScope(selectedScope);
       
       if (isOllamaProvider) {
         // Codexa approach: retrieve context, then generate prompt locally
@@ -131,12 +131,14 @@ export default function QuizPage() {
           parsed = { score: 0.5, feedback: "Unable to evaluate automatically.", explanation: "Check study materials." };
         }
         
-        const updateRes = await submitQuizScoreUpdate(question.concept, question.masteryBefore, parsed.score);
+        // Local models sometimes return the score as a string or out of range
+        const score = Math.min(1, Math.max(0, Number(parsed.score) || 0));
+        const updateRes = await submitQuizScoreUpdate(question.concept, score);
         res = {
-          score: parsed.score,
+          score,
           feedback: parsed.feedback || "Good attempt.",
           explanation: parsed.explanation || "Refer to context.",
-          masteryBefore: question.masteryBefore,
+          masteryBefore: updateRes.masteryBefore,
           masteryAfter: updateRes.masteryAfter,
           delta: updateRes.delta,
         };
@@ -182,27 +184,20 @@ export default function QuizPage() {
               <h2 className="text-base font-bold mb-2 tracking-tight text-text-primary">Ready to be tested?</h2>
 
               {/* ── Provider warning (removed since localhost works directly) ── */}              <div className="max-w-xs mx-auto mb-8 text-left">
-                <label className="text-[10px] font-label-caps text-text-muted mb-2 block">Select Project (PDF)</label>
+                <label className="text-[10px] font-label-caps text-text-muted mb-2 block">Select PDF or subject</label>
                 {files.length === 0 ? (
                   <div className="text-xs text-text-muted text-center py-4 bg-surface-sunken rounded border border-border-subtle">
                     No projects found. Upload a file first!
                   </div>
                 ) : (
-                  <select 
-                    className="input-field w-full"
-                    value={selectedFile}
-                    onChange={(e) => setSelectedFile(e.target.value)}
-                  >
-                    <option value="" disabled>Choose a project...</option>
-                    {files.map(f => <option key={f.fileName} value={f.fileName}>{f.fileName}</option>)}
-                  </select>
+                  <ScopeSelect value={selectedScope} onChange={setSelectedScope} />
                 )}
               </div>
 
               <button 
                 id="quiz-start-btn" 
                 onClick={fetchQuestion} 
-                disabled={!selectedFile || files.length === 0 || !providerReady}
+                disabled={!selectedScope || files.length === 0 || !providerReady}
                 className="btn-primary flex items-center gap-2 mx-auto disabled:opacity-50"
               >
                 Start Quiz <Zap size={14} />

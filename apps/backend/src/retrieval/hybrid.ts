@@ -16,6 +16,7 @@
 import { getPineconeIndex } from "../ingestion/embedder.js";
 import type { EmbeddingProvider } from "../providers/base.js";
 import type { ChunkMetadata } from "../ingestion/embedder.js";
+import { Chunk } from "../models/Chunk.js";
 export { getQueryEmbeddingProvider } from "../providers/factory.js";
 
 // Wink packages use CommonJS — import with createRequire for ESM compatibility
@@ -29,6 +30,12 @@ const winkNLP = require("wink-nlp") as any;
 const model = require("wink-eng-lite-web-model") as any;
 
 // ── Types ─────────────────────────────────────────────────────────────────────
+
+/** Optional restriction of retrieval to one file or one subject. */
+export interface RetrievalScope {
+  fileName?: string | undefined;
+  subject?: string | undefined;
+}
 
 export interface RetrievedChunk {
   id: string;
@@ -63,7 +70,7 @@ async function denseRetrieve(
   query: string,
   userId: string,
   embedder: EmbeddingProvider,
-  fileName?: string
+  scope: RetrievalScope = {}
 ): Promise<PineconeMatch[]> {
   const [queryVector] = await embedder.embed([query]);
   if (!queryVector) throw new Error("Failed to embed query");
@@ -72,9 +79,8 @@ async function denseRetrieve(
   const ns = index.namespace(userId);
 
   const filter: Record<string, any> = { userId: { $eq: userId } };
-  if (fileName) {
-    filter.fileName = { $eq: fileName };
-  }
+  if (scope.fileName) filter.fileName = { $eq: scope.fileName };
+  if (scope.subject) filter.subject = { $eq: scope.subject.toLowerCase() };
 
   const result = await ns.query({
     vector: queryVector,
@@ -83,7 +89,27 @@ async function denseRetrieve(
     filter,
   });
 
-  return result.matches ?? [];
+  return hydrateFullText(userId, result.matches ?? []);
+}
+
+/**
+ * Pinecone metadata text is truncated to 1000 chars; swap in the full chunk
+ * text stored in MongoDB. Falls back to the metadata text for files ingested
+ * before chunks were stored.
+ */
+async function hydrateFullText(
+  userId: string,
+  matches: PineconeMatch[]
+): Promise<PineconeMatch[]> {
+  if (matches.length === 0) return matches;
+  const docs = await Chunk.find(
+    { userId, vectorId: { $in: matches.map((m) => m.id) } },
+    { vectorId: 1, text: 1 }
+  ).lean();
+  const fullText = new Map(docs.map((d) => [d.vectorId, d.text]));
+  return matches.map((m) =>
+    fullText.has(m.id) ? { ...m, metadata: { ...m.metadata, text: fullText.get(m.id) } } : m
+  );
 }
 
 // ── BM25 sparse retrieval (built over dense candidates) ───────────────────────
@@ -164,10 +190,10 @@ export async function hybridSearch(
   query: string,
   userId: string,
   embedder: EmbeddingProvider,
-  fileName?: string
+  scope: RetrievalScope = {}
 ): Promise<RetrievedChunk[]> {
   // 1. Dense retrieval
-  const denseMatches = await denseRetrieve(query, userId, embedder, fileName);
+  const denseMatches = await denseRetrieve(query, userId, embedder, scope);
 
   if (denseMatches.length === 0) {
     return [];

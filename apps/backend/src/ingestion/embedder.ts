@@ -19,6 +19,7 @@ import { Pinecone } from "@pinecone-database/pinecone";
 import type { EmbeddingProvider } from "../providers/base.js";
 import type { TaggedChunk } from "./conceptTagger.js";
 import { env } from "../config.js";
+import { Chunk } from "../models/Chunk.js";
 
 const EMBED_BATCH_SIZE = 32;
 const UPSERT_BATCH_SIZE = 100;
@@ -152,12 +153,14 @@ export async function embedAndUpsert(
   }
 
   // ── Step 3: Upsert to Pinecone in batches of 100 ───────────────────────────
+  const storedIds = new Set<string>();
   for (let i = 0; i < vectors.length; i += UPSERT_BATCH_SIZE) {
     const batch = vectors.slice(i, i + UPSERT_BATCH_SIZE);
 
     try {
       await ns.upsert(batch as any);
       vectorCount += batch.length;
+      batch.forEach((v) => storedIds.add(v.id));
       onProgress?.(i + batch.length, vectors.length);
     } catch (err) {
       console.error(
@@ -168,33 +171,55 @@ export async function embedAndUpsert(
     }
   }
 
+  // ── Step 4: Store full chunk text in MongoDB (only chunks that have a vector) ─
+  const chunkDocs = chunks
+    .map((chunk) => ({ chunk, vectorId: buildVectorId(userId, fileName, chunk.index) }))
+    .filter(({ vectorId }) => storedIds.has(vectorId))
+    .map(({ chunk, vectorId }) => ({
+      userId,
+      fileName,
+      subject,
+      chunkIndex: chunk.index,
+      vectorId,
+      text: chunk.text,
+      conceptTags: chunk.conceptTags,
+      ...(chunk.page !== undefined ? { page: chunk.page } : {}),
+    }));
+  if (chunkDocs.length > 0) {
+    await Chunk.insertMany(chunkDocs, { ordered: false });
+  }
+
   return { vectorCount, failedChunks };
 }
 
 // ── Delete vectors for a file ──────────────────────────────────────────────────
 
 /**
- * Deletes all Pinecone vectors for a specific file belonging to a user.
- * Called by DELETE /upload/:fileName.
+ * Deletes all Pinecone vectors and MongoDB chunks for a file belonging to a user.
+ * Called by DELETE /upload/:fileName and before re-ingesting a file.
+ * Exact vector IDs come from the stored chunks; `fallbackCount` covers files
+ * ingested before chunks were stored in MongoDB.
  */
 export async function deleteFileVectors(
   userId: string,
   fileName: string,
-  chunkCount: number
+  fallbackCount = 0
 ): Promise<void> {
   const index = getPineconeIndex();
   const ns = index.namespace(userId);
 
-  // Build all expected vector IDs for this file
-  const ids = Array.from({ length: chunkCount }, (_, i) =>
-    buildVectorId(userId, fileName, i)
-  );
+  const stored = await Chunk.find({ userId, fileName }, { vectorId: 1 }).lean();
+  const ids = stored.length > 0
+    ? stored.map((c) => c.vectorId)
+    : Array.from({ length: fallbackCount }, (_, i) => buildVectorId(userId, fileName, i));
 
   // Delete in batches of 100
   for (let i = 0; i < ids.length; i += UPSERT_BATCH_SIZE) {
     const batch = ids.slice(i, i + UPSERT_BATCH_SIZE);
     await ns.deleteMany(batch);
   }
+
+  await Chunk.deleteMany({ userId, fileName });
 }
 
 // ── Pinecone connectivity check ───────────────────────────────────────────────

@@ -18,7 +18,7 @@
 import { parseFile } from "./parser.js";
 import { chunkDocument } from "./chunker.js";
 import { tagChunks, inferSubject, collectUniqueConcepts } from "./conceptTagger.js";
-import { embedAndUpsert } from "./embedder.js";
+import { embedAndUpsert, deleteFileVectors } from "./embedder.js";
 import { IngestJob, calcJobProgress, deriveJobStatus } from "../models/IngestJob.js";
 import { Mastery } from "../models/Mastery.js";
 import { User } from "../models/User.js";
@@ -111,6 +111,9 @@ async function processFile(
   // ── 4. Embed + upsert to Pinecone ──────────────────────────────────────────
   const embedder = getEmbeddingProvider(providerCfg);
 
+  // Re-upload of the same file replaces its old vectors + chunks
+  await deleteFileVectors(user.githubId, fileName);
+
   const { vectorCount, failedChunks } = await embedAndUpsert(
     taggedChunks,
     user.githubId,
@@ -123,6 +126,10 @@ async function processFile(
     `[pipeline] ${fileName}: ${vectorCount} vectors upserted, ` +
     `${failedChunks} failed`
   );
+
+  if (vectorCount === 0) {
+    throw new Error("Embedding failed for every chunk — check the embedding provider / Pinecone index");
+  }
 
   // ── 5. Seed mastery entries for new concepts ───────────────────────────────
   const masteryOps = uniqueConcepts.map((concept) =>

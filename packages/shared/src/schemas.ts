@@ -56,6 +56,8 @@ export const ChatRequestSchema = z.object({
     .max(2000, "Query is too long (max 2000 chars)"),
   mode: ChatModeSchema,
   subject: z.string().max(100).optional(),
+  /** Restrict retrieval to a single uploaded file */
+  fileName: z.string().max(255).optional(),
 });
 
 export type ChatRequestInput = z.infer<typeof ChatRequestSchema>;
@@ -79,6 +81,14 @@ export const QuizNextQuerySchema = z.object({
 });
 
 export type QuizNextQueryInput = z.infer<typeof QuizNextQuerySchema>;
+
+/** Body of POST /quiz/answer-update (answer graded client-side by local Ollama). */
+export const QuizScoreUpdateSchema = z.object({
+  concept: z.string().min(1).max(200),
+  score: z.number().min(0).max(1),
+});
+
+export type QuizScoreUpdateInput = z.infer<typeof QuizScoreUpdateSchema>;
 
 // ── Settings ──────────────────────────────────────────────────────────────────
 

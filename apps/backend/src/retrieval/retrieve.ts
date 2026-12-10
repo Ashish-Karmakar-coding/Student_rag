@@ -14,7 +14,7 @@ import { hybridSearch } from "./hybrid.js";
 import { applyMasteryBoost, buildMasteryContext } from "./masteryWeighter.js";
 import { rerank } from "./reranker.js";
 import type { EmbeddingProvider } from "../providers/base.js";
-import type { RetrievedChunk } from "./hybrid.js";
+import type { RetrievedChunk, RetrievalScope } from "./hybrid.js";
 
 export interface RetrievalResult {
   chunks: RetrievedChunk[];
@@ -27,15 +27,16 @@ export interface RetrievalResult {
  * @param query    The user's question
  * @param userId   GitHub user ID (namespace + filter)
  * @param embedder Embedding provider for query vectorisation
+ * @param scope    Optional fileName / subject restriction
  */
 export async function retrieve(
   query: string,
   userId: string,
   embedder: EmbeddingProvider,
-  fileName?: string
+  scope: RetrievalScope = {}
 ): Promise<RetrievalResult> {
   // 1. Hybrid search: dense + BM25 + RRF → top 6
-  const candidates = await hybridSearch(query, userId, embedder, fileName);
+  const candidates = await hybridSearch(query, userId, embedder, scope);
 
   if (candidates.length === 0) {
     return { chunks: [], masteryContext: {} };

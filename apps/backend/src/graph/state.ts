@@ -15,7 +15,7 @@
  */
 
 import { Annotation } from "@langchain/langgraph";
-import type { RetrievedChunk } from "../retrieval/hybrid.js";
+import type { RetrievedChunk, RetrievalScope } from "../retrieval/hybrid.js";
 import type { ProviderFactoryConfig } from "../providers/factory.js";
 
 // ── State definition ──────────────────────────────────────────────────────────
@@ -38,6 +38,12 @@ export const TutorState = Annotation.Root({
    * Not serialized — in-memory only, no checkpointing.
    */
   streamCallback: Annotation<(token: string) => void>(),
+
+  /** Optional fileName / subject restriction for retrieval */
+  scope: Annotation<RetrievalScope>({
+    default: () => ({}),
+    reducer: (_, y) => y,
+  }),
 
   // ── Set by quiz route before graph invocation ─────────────────────────────
   /** The student's answer to the Socratic question (quiz mode only) */

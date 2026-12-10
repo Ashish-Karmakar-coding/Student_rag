@@ -16,10 +16,12 @@ import { useStream } from "../../../lib/useStream";
 import { useAppStore } from "../../../lib/store";
 import { getSessions, getSession, deleteSession } from "../../../lib/api";
 import { getMasteryColor } from "../../../lib/useMastery";
+import { ScopeSelect, parseScope } from "../../../lib/ScopeSelect";
 import type { SessionListItem } from "@study-tutor/shared";
 
 export default function ChatPage() {
   const [query, setQuery] = useState("");
+  const [scope, setScope] = useState("");
   const [sessions, setSessions] = useState<SessionListItem[]>([]);
   const [loadingSession, setLoadingSession] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -58,7 +60,7 @@ export default function ChatPage() {
     if (!q || isStreaming) return;
     setQuery("");
     if (textareaRef.current) textareaRef.current.style.height = "auto";
-    await startStream(q, activeMode);
+    await startStream(q, activeMode, parseScope(scope));
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -262,6 +264,14 @@ export default function ChatPage() {
 
         {/* Input */}
         <div className="border-t border-border-subtle px-6 py-4 bg-surface-raised/95 shrink-0">
+          <div className="mb-2 max-w-xs">
+            <ScopeSelect
+              value={scope}
+              onChange={setScope}
+              allLabel="All study materials"
+              disabled={isStreaming}
+            />
+          </div>
           <div className="flex items-end gap-3">
             <textarea
               ref={textareaRef}

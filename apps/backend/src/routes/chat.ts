@@ -47,7 +47,7 @@ chatRoutes.post("/chat/retrieve", async (c) => {
     return c.json({ error: "Invalid request", details: bodyResult.error.flatten() }, 400);
   }
 
-  const { query } = bodyResult.data;
+  const { query, subject, fileName } = bodyResult.data;
 
   if (!user.hasFiles) {
     return c.json({ error: "No study materials uploaded. Please upload files first." }, 400);
@@ -58,7 +58,10 @@ chatRoutes.post("/chat/retrieve", async (c) => {
     userId: user.githubId,
   });
 
-  const { chunks, masteryContext } = await retrieve(query, user.githubId, embedder);
+  const { chunks, masteryContext } = await retrieve(query, user.githubId, embedder, {
+    fileName,
+    subject,
+  });
 
   // Find weakest concept for the mastery hint
   const masteryHint =
@@ -94,7 +97,7 @@ chatRoutes.post("/chat", async (c) => {
     );
   }
 
-  const { query, mode, subject } = bodyResult.data;
+  const { query, mode, subject, fileName } = bodyResult.data;
 
   if (!user.hasFiles) {
     return c.json(
@@ -127,6 +130,7 @@ chatRoutes.post("/chat", async (c) => {
         query,
         providerConfig: { ...user.providerConfig, userId: user.githubId },
         streamCallback,
+        scope: { fileName, subject },
       });
 
       // Emit concept tags from retrieved chunks

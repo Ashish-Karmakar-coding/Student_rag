@@ -63,7 +63,8 @@ export async function retrieveChunks(state: NodeInput): Promise<NodeOutput> {
   const { chunks, masteryContext } = await retrieve(
     state.query,
     state.userId,
-    embedder
+    embedder,
+    state.scope
   );
 
   return { retrievedChunks: chunks, masteryContext };

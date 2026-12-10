@@ -293,12 +293,11 @@ export function getNextQuestionContext(params?: {
 
 export function submitQuizScoreUpdate(
   concept: string,
-  masteryBefore: number,
   score: number
-): Promise<{ masteryAfter: number; delta: number }> {
+): Promise<{ masteryBefore: number; masteryAfter: number; delta: number }> {
   return apiFetch("/quiz/answer-update", {
     method: "POST",
-    body: JSON.stringify({ concept, masteryBefore, score }),
+    body: JSON.stringify({ concept, score }),
   });
 }
 

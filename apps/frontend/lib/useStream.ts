@@ -24,6 +24,7 @@ import { useAppStore } from "./store";
 import { useSettings } from "./useSettings";
 import { ollamaStream } from "./useOllama";
 import type { SSEEvent, Source } from "@study-tutor/shared";
+import type { Scope } from "./ScopeSelect";
 
 const BASE = "/api/backend";
 
@@ -59,7 +60,7 @@ export function useStream(opts: UseStreamOptions = {}) {
   // ── Ollama path ─────────────────────────────────────────────────────────────
 
   const startStreamOllama = useCallback(
-    async (query: string, mode: "explain" | "quiz" = "explain") => {
+    async (query: string, mode: "explain" | "quiz" = "explain", scope: Scope = {}) => {
       abortRef.current?.abort();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
@@ -80,7 +81,7 @@ export function useStream(opts: UseStreamOptions = {}) {
           credentials: "include",
           signal: ctrl.signal,
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ query, mode }),
+          body: JSON.stringify({ query, mode, ...scope }),
         });
 
         if (!retrieveRes.ok) {
@@ -163,7 +164,7 @@ export function useStream(opts: UseStreamOptions = {}) {
   // ── Cloud path (OpenAI / Anthropic — unchanged) ───────────────────────────
 
   const startStreamCloud = useCallback(
-    async (query: string, mode: "explain" | "quiz" = "explain") => {
+    async (query: string, mode: "explain" | "quiz" = "explain", scope: Scope = {}) => {
       abortRef.current?.abort();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
@@ -184,7 +185,7 @@ export function useStream(opts: UseStreamOptions = {}) {
           credentials: "include",
           signal: ctrl.signal,
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ query, mode }),
+          body: JSON.stringify({ query, mode, ...scope }),
         });
 
         if (!res.ok || !res.body) {
@@ -259,11 +260,11 @@ export function useStream(opts: UseStreamOptions = {}) {
   // ── Public API: auto-route by provider ───────────────────────────────────
 
   const startStream = useCallback(
-    (query: string, mode: "explain" | "quiz" = "explain") => {
+    (query: string, mode: "explain" | "quiz" = "explain", scope: Scope = {}) => {
       if (settings?.provider === "ollama") {
-        return startStreamOllama(query, mode);
+        return startStreamOllama(query, mode, scope);
       }
-      return startStreamCloud(query, mode);
+      return startStreamCloud(query, mode, scope);
     },
     [settings?.provider, startStreamOllama, startStreamCloud]
   );

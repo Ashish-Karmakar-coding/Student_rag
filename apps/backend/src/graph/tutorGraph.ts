@@ -18,7 +18,7 @@
  *    generate
  *       │
  *   ┌───┴───────────────────────────────┐
- *   │ mode === "quiz"?                  │
+ *   │ quiz mode AND answerGiven?        │
  *   │ yes → evaluateAnswer → updateMastery → END
  *   │ no  → END
  *   └───────────────────────────────────┘
@@ -62,7 +62,11 @@ const graph = new StateGraph(TutorState)
   // ── Conditional edge: quiz vs explain ─────────────────────────────────────
   .addConditionalEdges(
     "generate",
-    (state: TutorStateType) => state.mode === "quiz" ? "evaluateAnswer" : END,
+    // Grade only when the student actually submitted an answer. A chat turn in
+    // quiz mode just asks the question; grading an empty answer would wrongly
+    // drop mastery for every retrieved concept.
+    (state: TutorStateType) =>
+      state.mode === "quiz" && state.answerGiven.trim() ? "evaluateAnswer" : END,
     {
       evaluateAnswer: "evaluateAnswer",
       [END]: END,
@@ -83,6 +87,7 @@ export type TutorGraphInput = Pick<
   TutorStateType,
   "userId" | "mode" | "query" | "providerConfig" | "streamCallback"
 > & {
+  scope?: TutorStateType["scope"];
   answerGiven?: string;
   questionId?: string;
 };
@@ -103,6 +108,7 @@ export async function runTutorGraph(
     query: input.query,
     providerConfig: input.providerConfig,
     streamCallback: input.streamCallback,
+    scope: input.scope ?? {},
     answerGiven: input.answerGiven ?? "",
     questionId: input.questionId ?? "",
   });

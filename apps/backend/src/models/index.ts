@@ -16,3 +16,4 @@ export {
   type JobStatus,
 } from "./IngestJob.js";
 export { PendingQuestion, type IPendingQuestion } from "./PendingQuestion.js";
+export { Chunk, type IChunk } from "./Chunk.js";
