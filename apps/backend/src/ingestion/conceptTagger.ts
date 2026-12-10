@@ -4,13 +4,13 @@
  * Extracts academic concept tags from each chunk using an LLM.
  *
  * Prompt design:
- *   - Asks for 2–5 lowercase concept strings
- *   - Requests a strict JSON array (no markdown fences, no explanation)
+ *   - Asks for 2–5 lowercase concept strings per numbered excerpt
+ *   - Requests a strict JSON object keyed by excerpt number
  *   - Falls back to ["general"] on any parse failure
  *
  * Batching strategy:
- *   - Processes chunks in groups of BATCH_SIZE to limit concurrent LLM calls
- *   - Each call is independent; one failure doesn't abort the whole file
+ *   - Sends CHUNKS_PER_CALL chunks per LLM call, PARALLEL_CALLS calls at a time
+ *   - Each call is independent; one failure only falls back that group
  *
  * Subject inference:
  *   - After tagging all chunks, the most frequent concept prefix is used
@@ -21,77 +21,80 @@ import type { LLMProvider } from "../providers/base.js";
 import { ConceptTagArraySchema } from "@study-tutor/shared";
 import type { Chunk } from "./chunker.js";
 
-const BATCH_SIZE = 5; // parallel LLM calls per batch
+// One LLM call tags CHUNKS_PER_CALL chunks; PARALLEL_CALLS calls run at once.
+// A 30-page PDF (~135 chunks) is ~14 calls in 3 rounds instead of 135 calls,
+// which keeps upload inside Vercel's 60s limit and under provider rate limits.
+const CHUNKS_PER_CALL = 10;
+const PARALLEL_CALLS = 5;
+const EXCERPT_CHARS = 800; // LLM doesn't need the full chunk for tagging
 const FALLBACK_TAG = ["general"];
 
 // ── Tagging system prompt ─────────────────────────────────────────────────────
 
 const SYSTEM_PROMPT = `You are an academic concept extractor.
-Your job is to identify the key academic concepts discussed in a text excerpt.
+Your job is to identify the key academic concepts discussed in numbered text excerpts.
 Rules:
-- Return ONLY a valid JSON array of lowercase strings
-- Include 2 to 5 concepts per chunk
+- Return ONLY a valid JSON object mapping each excerpt number to an array of lowercase strings
+- Include 2 to 5 concepts per excerpt
 - Use specific academic terms (e.g. "mitosis" not "biology stuff")
-- No markdown code fences, no explanation, just the raw JSON array
-- Example output: ["mitosis","cell cycle","spindle fibres"]`;
+- No markdown code fences, no explanation, just the raw JSON object
+- Example output: {"1":["mitosis","cell cycle"],"2":["meiosis","crossing over"]}`;
 
 // ── Prompt builder ────────────────────────────────────────────────────────────
 
-function buildTagPrompt(chunkText: string): string {
-  // Trim to 800 chars — LLM doesn't need the full chunk for tagging
-  const trimmed = chunkText.slice(0, 800);
-  return `Extract 2–5 key academic concepts from this text excerpt.
-Return ONLY a valid JSON array of lowercase strings. No markdown.
+function buildTagPrompt(chunks: Chunk[]): string {
+  const excerpts = chunks
+    .map((c, i) => `[${i + 1}]\n${c.text.slice(0, EXCERPT_CHARS)}`)
+    .join("\n\n");
+  return `Extract 2–5 key academic concepts from each of these ${chunks.length} excerpts.
+Return ONLY a JSON object with keys "1" to "${chunks.length}". No markdown.
 
-Text:
-${trimmed}`;
+${excerpts}`;
 }
 
 // ── Safe JSON parse for LLM output ───────────────────────────────────────────
 
-function parseTagsFromLLM(raw: string): string[] {
+/**
+ * Parses {"1":[...],"2":[...]} into one tag list per excerpt.
+ * Any excerpt the LLM skipped or got wrong gets the fallback tag; numbered keys
+ * keep tags aligned with their chunk even when some are missing.
+ */
+export function parseBatchTags(raw: string, count: number): string[][] {
+  let obj: Record<string, unknown> = {};
   try {
-    // Strip any accidental markdown fences the LLM may have added
-    const cleaned = raw
-      .replace(/```json\s*/gi, "")
-      .replace(/```\s*/gi, "")
-      .trim();
-
-    // Find the first JSON array in the response
-    const match = cleaned.match(/\[[\s\S]*?\]/);
-    if (!match) return FALLBACK_TAG;
-
-    const parsed = JSON.parse(match[0]) as unknown;
-    const result = ConceptTagArraySchema.safeParse(parsed);
-
-    if (result.success && result.data.length > 0) {
-      // Normalize: lowercase, trim whitespace, remove empty strings
-      return result.data
-        .map((t) => t.toLowerCase().trim())
-        .filter((t) => t.length > 0);
+    const cleaned = raw.replace(/```json\s*/gi, "").replace(/```\s*/gi, "");
+    const start = cleaned.indexOf("{");
+    const end = cleaned.lastIndexOf("}");
+    if (start !== -1 && end > start) {
+      const parsed = JSON.parse(cleaned.slice(start, end + 1)) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        obj = parsed as Record<string, unknown>;
+      }
     }
-
-    return FALLBACK_TAG;
   } catch {
-    return FALLBACK_TAG;
+    // fall through: every excerpt gets the fallback tag
   }
+
+  return Array.from({ length: count }, (_, i) => {
+    const result = ConceptTagArraySchema.safeParse(obj[String(i + 1)]);
+    if (!result.success) return FALLBACK_TAG;
+    const tags = result.data.map((t) => t.trim()).filter((t) => t.length > 0);
+    return tags.length > 0 ? tags : FALLBACK_TAG;
+  });
 }
 
-// ── Single chunk tagger ───────────────────────────────────────────────────────
+// ── One LLM call for a group of chunks ────────────────────────────────────────
 
-async function tagChunk(
-  chunk: Chunk,
-  llm: LLMProvider
-): Promise<string[]> {
+async function tagGroup(group: Chunk[], llm: LLMProvider): Promise<string[][]> {
   try {
-    const raw = await llm.complete(buildTagPrompt(chunk.text), SYSTEM_PROMPT);
-    return parseTagsFromLLM(raw);
+    const raw = await llm.complete(buildTagPrompt(group), SYSTEM_PROMPT);
+    return parseBatchTags(raw, group.length);
   } catch (err) {
     console.warn(
-      `[conceptTagger] Failed to tag chunk ${chunk.index}:`,
+      `[conceptTagger] Failed to tag chunks ${group[0]?.index}–${group.at(-1)?.index}:`,
       err instanceof Error ? err.message : err
     );
-    return FALLBACK_TAG;
+    return group.map(() => FALLBACK_TAG);
   }
 }
 
@@ -103,31 +106,29 @@ export interface TaggedChunk extends Chunk {
 
 /**
  * Tags all chunks in a document with concept labels.
- * Processes in batches of BATCH_SIZE to avoid overwhelming the LLM.
  *
  * @param chunks  Chunks from chunkDocument()
  * @param llm     The LLM provider for this user
- * @returns       Chunks with conceptTags attached
+ * @returns       Chunks with conceptTags attached, in input order
  */
 export async function tagChunks(
   chunks: Chunk[],
   llm: LLMProvider
 ): Promise<TaggedChunk[]> {
+  const groups: Chunk[][] = [];
+  for (let i = 0; i < chunks.length; i += CHUNKS_PER_CALL) {
+    groups.push(chunks.slice(i, i + CHUNKS_PER_CALL));
+  }
+
   const tagged: TaggedChunk[] = [];
-
-  for (let i = 0; i < chunks.length; i += BATCH_SIZE) {
-    const batch = chunks.slice(i, i + BATCH_SIZE);
-
-    const results = await Promise.all(
-      batch.map((chunk) => tagChunk(chunk, llm))
+  for (let i = 0; i < groups.length; i += PARALLEL_CALLS) {
+    const round = groups.slice(i, i + PARALLEL_CALLS);
+    const results = await Promise.all(round.map((g) => tagGroup(g, llm)));
+    round.forEach((group, g) =>
+      group.forEach((chunk, j) =>
+        tagged.push({ ...chunk, conceptTags: results[g]?.[j] ?? FALLBACK_TAG })
+      )
     );
-
-    for (let j = 0; j < batch.length; j++) {
-      tagged.push({
-        ...batch[j]!,
-        conceptTags: results[j] ?? FALLBACK_TAG,
-      });
-    }
   }
 
   return tagged;

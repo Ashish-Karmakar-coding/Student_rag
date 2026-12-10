@@ -12,10 +12,13 @@ import {
   XCircle, FolderOpen, Sparkles, X,
 } from "lucide-react";
 import { uploadFiles, getIngestStatus } from "../../../lib/api";
-import type { IngestStatusResponse } from "@study-tutor/shared";
+import {
+  ALLOWED_EXTENSIONS,
+  MAX_FILE_SIZE_BYTES,
+  type IngestStatusResponse,
+} from "@study-tutor/shared";
 
-const ALLOWED = [".pdf", ".docx", ".md", ".txt"];
-const MAX_MB = 50;
+const MAX_MB = MAX_FILE_SIZE_BYTES / 1024 / 1024;
 
 interface FileEntry {
   file: File;
@@ -25,8 +28,8 @@ interface FileEntry {
 
 function validate(file: File): string | null {
   const ext = "." + (file.name.split(".").pop()?.toLowerCase() ?? "");
-  if (!ALLOWED.includes(ext)) return `Unsupported type (${ext})`;
-  if (file.size > MAX_MB * 1024 * 1024) return `Too large (>${MAX_MB}MB)`;
+  if (!(ALLOWED_EXTENSIONS as readonly string[]).includes(ext)) return `Unsupported type (${ext})`;
+  if (file.size > MAX_FILE_SIZE_BYTES) return `Too large (>${MAX_MB}MB)`;
   return null;
 }
 
@@ -64,15 +67,24 @@ export default function UploadPage() {
     if (!valid.length) { toast.error("No valid files to upload"); return; }
 
     setUploading(true);
-    try {
-      const { jobId } = await uploadFiles(valid.map((e) => e.file));
-      toast.success("Upload started! Processing your documents…");
-      setEntries([]);
-      pollJob(jobId);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Upload failed");
-    } finally {
-      setUploading(false);
+    // One request per file: keeps each request under Vercel's 4.5 MB body
+    // limit and gives every file its own 60s processing window.
+    let lastJobId: string | null = null;
+    const failed: string[] = [];
+    for (const entry of valid) {
+      try {
+        const { jobId } = await uploadFiles([entry.file]);
+        lastJobId = jobId;
+        setEntries((prev) => prev.filter((e) => e.id !== entry.id));
+      } catch (err) {
+        failed.push(entry.file.name);
+        toast.error(`${entry.file.name}: ${err instanceof Error ? err.message : "Upload failed"}`);
+      }
+    }
+    setUploading(false);
+    if (lastJobId) {
+      toast.success(failed.length ? "Some files uploaded — see errors above" : "Upload complete! Processing your documents…");
+      pollJob(lastJobId);
     }
   };
 
@@ -105,7 +117,7 @@ export default function UploadPage() {
           </div>
           <div>
             <h1 className="text-sm font-bold tracking-tight uppercase">Upload Study Materials</h1>
-            <p className="text-xs text-text-muted font-label-mono">PDF, DOCX, or Markdown · Max 50MB per file</p>
+            <p className="text-xs text-text-muted font-label-mono">PDF, DOCX, or Markdown · Max {MAX_MB}MB per file</p>
           </div>
         </div>
       </motion.div>

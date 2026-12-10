@@ -70,7 +70,7 @@ ingestRoutes.post("/upload", async (c) => {
     // Size check
     if (file.size > MAX_FILE_SIZE_BYTES) {
       validationErrors.push(
-        `${file.name}: too large (${(file.size / 1024 / 1024).toFixed(1)}MB). Max: 50MB`
+        `${file.name}: too large (${(file.size / 1024 / 1024).toFixed(1)}MB). Max: ${MAX_FILE_SIZE_BYTES / 1024 / 1024}MB`
       );
       continue;
     }

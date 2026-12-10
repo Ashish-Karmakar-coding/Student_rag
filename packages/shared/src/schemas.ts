@@ -146,7 +146,10 @@ export const ALLOWED_MIME_TYPES = [
 
 export const ALLOWED_EXTENSIONS = [".pdf", ".docx", ".md", ".txt"] as const;
 
-export const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB
+// Vercel rejects request bodies over 4.5 MB before our code runs, and each
+// file is uploaded in its own request, so 4 MB per file leaves room for the
+// multipart overhead.
+export const MAX_FILE_SIZE_BYTES = 4 * 1024 * 1024; // 4 MB
 
 // ── LLM Evaluation response ───────────────────────────────────────────────────
 
