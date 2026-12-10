@@ -296,7 +296,15 @@ quizRoutes.get("/next-context", async (c) => {
       concept: targetConcept,
       masteryBefore,
       difficulty: getDifficulty(masteryBefore),
-      chunks,
+      // Flat shape (same as /chat/retrieve): the browser feeds `text` straight
+      // into the local Ollama prompt.
+      chunks: chunks.map((ch) => ({
+        text: ch.metadata?.text ?? "",
+        fileName: ch.metadata?.fileName ?? "",
+        chunkIndex: ch.metadata?.chunkIndex ?? 0,
+        page: ch.metadata?.page,
+        conceptTags: ch.metadata?.conceptTags ?? [],
+      })),
       sources: chunks.slice(0, 3).map((ch) => ({
         fileName: ch.metadata?.fileName ?? "",
         chunkIndex: ch.metadata?.chunkIndex ?? 0,

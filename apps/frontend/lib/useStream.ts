@@ -11,7 +11,7 @@
  *
  * ── Local Ollama (Codexa approach) ─────────────────────────────────────────
  *   Step 1: browser → POST /api/backend/chat/retrieve → Pinecone (cloud ✓)
- *   Step 2: browser → POST /api/ollama/generate → localhost:11434 (local ✓)
+ *   Step 2: browser → POST http://localhost:11434/api/generate (direct, needs OLLAMA_ORIGINS)
  *   The LLM call never touches Vercel — it goes browser → your machine.
  *
  * This is exactly how Codexa connects to local Ollama.

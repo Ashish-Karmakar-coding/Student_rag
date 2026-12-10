@@ -12,7 +12,7 @@ import {
   Eye, EyeOff, Trash2, Zap, Key, Server, AlertTriangle, ExternalLink,
 } from "lucide-react";
 import { getSettings, patchSettings, saveApiKey, deleteApiKey, testProvider } from "../../../lib/api";
-import { ollamaComplete, pingOllama } from "../../../lib/useOllama";
+import { ollamaComplete, listOllamaModels } from "../../../lib/useOllama";
 
 type Provider = "ollama" | "openai" | "anthropic";
 
@@ -70,6 +70,9 @@ export default function SettingsPage() {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TestResult | null>(null);
   const [loading, setLoading] = useState(true);
+  /** Models installed in the user's local Ollama; null = Ollama not reachable */
+  const [installedModels, setInstalledModels] = useState<string[] | null>(null);
+  const [siteOrigin, setSiteOrigin] = useState("");
 
   useEffect(() => {
     getSettings()
@@ -82,7 +85,14 @@ export default function SettingsPage() {
       })
       .catch(() => toast.error("Failed to load settings"))
       .finally(() => setLoading(false));
+    setSiteOrigin(window.location.origin);
   }, []);
+
+  // Offer the models actually installed in the user's Ollama
+  useEffect(() => {
+    if (provider !== "ollama") return;
+    listOllamaModels(ollamaUrl).then(setInstalledModels).catch(() => setInstalledModels(null));
+  }, [provider, ollamaUrl]);
 
   const handleSave = async () => {
     setSaving(true);
@@ -123,22 +133,16 @@ export default function SettingsPage() {
     setTestResult(null);
     try {
       if (provider === "ollama") {
-        // Test local Ollama directly from browser
+        // Test local Ollama directly from the browser — the same path chat and quiz use
         const start = Date.now();
-        const ok = await pingOllama(ollamaUrl);
-        if (!ok) {
-          setTestResult({ ok: false, latencyMs: 0, model, error: "Ollama is not reachable. Check that it is running and OLLAMA_ORIGINS is configured." });
+        try {
+          await ollamaComplete("Reply with exactly: OK", "You are a test assistant. Reply only with what is requested.", model, ollamaUrl);
+          const latencyMs = Date.now() - start;
+          setTestResult({ ok: true, latencyMs, model });
+          toast.success(`Connected to ${model} in ${latencyMs}ms`);
+        } catch (e) {
+          setTestResult({ ok: false, latencyMs: 0, model, error: e instanceof Error ? e.message : "LLM check failed" });
           toast.error("Connection failed");
-        } else {
-          try {
-            await ollamaComplete("Reply with exactly: OK", "You are a test assistant. Reply only with what is requested.", model, ollamaUrl);
-            const latencyMs = Date.now() - start;
-            setTestResult({ ok: true, latencyMs, model });
-            toast.success(`Connected to ${model} in ${latencyMs}ms`);
-          } catch (e) {
-            setTestResult({ ok: false, latencyMs: 0, model, error: e instanceof Error ? e.message : "LLM check failed" });
-            toast.error("Connection failed");
-          }
         }
       } else {
         const r = await testProvider();
@@ -165,6 +169,10 @@ export default function SettingsPage() {
   const selectedProvider = PROVIDERS.find((p) => p.value === provider)!;
   const needsKey = provider !== "ollama";
   const isOllamaSelected = provider === "ollama";
+  const modelOptions =
+    isOllamaSelected && installedModels?.length ? installedModels : selectedProvider.models;
+  const modelMissing =
+    isOllamaSelected && installedModels !== null && !installedModels.includes(model);
 
   return (
     <div className="p-8 max-w-2xl mx-auto bg-surface-base text-text-primary font-body-default min-h-screen">
@@ -198,21 +206,31 @@ export default function SettingsPage() {
                 <div className="space-y-2 text-[11px] text-text-primary/90">
                   <div className="flex items-start gap-2">
                     <span className="font-bold text-primary shrink-0 w-4">1.</span>
-                    <span>Close Ollama if it is already running.</span>
+                    <span>Quit Ollama if it is already running (including the tray icon).</span>
                   </div>
                   <div className="flex items-start gap-2">
                     <span className="font-bold text-primary shrink-0 w-4">2.</span>
-                    <span>Open a terminal or command prompt.</span>
-                  </div>
-                  <div className="flex items-start gap-2">
-                    <span className="font-bold text-primary shrink-0 w-4">3.</span>
                     <span>
-                      Set the CORS origin environment variable and start Ollama:<br/>
-                      <code className="bg-surface-raised px-1.5 py-0.5 rounded text-text-primary font-mono mt-1 inline-block border border-border-default">
-                        OLLAMA_ORIGINS="*" ollama serve
+                      Start it in a terminal, allowing this site:<br/>
+                      PowerShell:{" "}
+                      <code className="bg-surface-raised px-1.5 py-0.5 rounded text-text-primary font-mono mt-1 inline-block border border-border-default break-all">
+                        $env:OLLAMA_ORIGINS="{siteOrigin}"; ollama serve
+                      </code><br/>
+                      macOS / Linux:{" "}
+                      <code className="bg-surface-raised px-1.5 py-0.5 rounded text-text-primary font-mono mt-1 inline-block border border-border-default break-all">
+                        OLLAMA_ORIGINS="{siteOrigin}" ollama serve
                       </code>
                     </span>
                   </div>
+                  <div className="flex items-start gap-2">
+                    <span className="font-bold text-primary shrink-0 w-4">3.</span>
+                    <span>If your browser asks to let this site access your local network, click Allow. Then press Test connection below.</span>
+                  </div>
+                  <p className={installedModels ? "text-primary" : "text-amber-400"}>
+                    {installedModels
+                      ? `✓ Connected — ${installedModels.length} model(s) installed`
+                      : "✗ Ollama not reachable from this page yet"}
+                  </p>
                 </div>
               </div>
             </div>
@@ -229,7 +247,11 @@ export default function SettingsPage() {
               <button
                 key={p.value}
                 id={`provider-${p.value}-btn`}
-                onClick={() => { setProvider(p.value); setModel(p.models[0]!); setTestResult(null); }}
+                onClick={() => {
+                  setProvider(p.value);
+                  setModel(p.value === "ollama" && installedModels?.length ? installedModels[0]! : p.models[0]!);
+                  setTestResult(null);
+                }}
                 className={`p-3 rounded text-center transition-all border ${
                   provider === p.value
                     ? p.localOnly
@@ -260,7 +282,8 @@ export default function SettingsPage() {
             onChange={(e) => setModel(e.target.value)}
             className="input-field mb-2"
           >
-            {selectedProvider.models.map((m) => (
+            {modelMissing && <option value={model} disabled>{model} (not installed)</option>}
+            {modelOptions.map((m) => (
               <option key={m} value={m} className="bg-surface-raised text-text-primary">{m}</option>
             ))}
           </select>
@@ -271,6 +294,12 @@ export default function SettingsPage() {
             placeholder="Or type a custom model name…"
             className="input-field"
           />
+          {modelMissing && (
+            <p className="text-[11px] text-amber-400 mt-2">
+              &ldquo;{model}&rdquo; isn&apos;t installed in your Ollama. Pick one above, or run{" "}
+              <code className="font-mono">ollama pull {model}</code>.
+            </p>
+          )}
         </div>
 
         {/* Ollama URL */}

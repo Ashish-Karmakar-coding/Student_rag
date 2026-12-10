@@ -1,21 +1,38 @@
 /**
  * apps/frontend/lib/useOllama.ts
  *
- * Browser-side Ollama client — Codexa approach.
+ * Browser-side Ollama client. Used by the chat, quiz and settings pages when
+ * provider === "ollama".
  *
- * Calls the local /api/ollama proxy which forwards to localhost:11434.
- * This mirrors how Codexa's ollamaService.ts works:
- *   browser → /api/ollama/generate → Next.js server → localhost:11434
- *
- * Used by the chat and quiz pages when provider === "ollama".
- * Keeps cloud providers (OpenAI, Anthropic) going through the Vercel backend
- * as before — only Ollama uses this client-side path.
+ * The browser talks to Ollama on the user's own machine directly:
+ *   browser → http://localhost:11434/api/generate
+ * The deployed site's servers never touch Ollama; they only do retrieval
+ * (Pinecone) and mastery bookkeeping. For this to work Ollama must be started
+ * with OLLAMA_ORIGINS allowing this site's origin (see the Settings page).
  */
 
 "use client";
 
-// The local Ollama proxy lives at /api/ollama (Next.js route)
-const OLLAMA_PROXY = "/api/ollama";
+/** fetch() against Ollama with errors a student can act on. */
+async function ollamaFetch(ollamaUrl: string, path: string, init?: RequestInit): Promise<Response> {
+  const base = ollamaUrl.replace(/\/$/, "");
+  let response: Response;
+  try {
+    response = await fetch(`${base}${path}`, init);
+  } catch {
+    // Network or CORS failure — the browser hides which one
+    throw new Error(
+      `Can't reach Ollama at ${base}. Make sure "ollama serve" is running with ` +
+      `OLLAMA_ORIGINS allowing ${typeof window !== "undefined" ? window.location.origin : "this site"} ` +
+      `(see Settings), and allow local network access if your browser asks.`
+    );
+  }
+  if (!response.ok) {
+    const err = (await response.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error ? `Ollama: ${err.error}` : `Ollama returned ${response.status}`);
+  }
+  return response;
+}
 
 export interface OllamaChunk {
   response?: string;   // /api/generate streaming format
@@ -33,29 +50,11 @@ export async function ollamaComplete(
   model: string,
   ollamaUrl: string = "http://localhost:11434"
 ): Promise<string> {
-  // Direct browser-to-localhost call (Codexa production approach).
-  // Requires Ollama to be running with OLLAMA_ORIGINS="https://kairo.ashishkarmakar.in" or "*"
-  const url = `${ollamaUrl.replace(/\/$/, "")}/api/generate`;
-
-  const response = await fetch(url, {
+  const response = await ollamaFetch(ollamaUrl, "/api/generate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model,
-      prompt,
-      system,
-      stream: false,
-    }),
+    body: JSON.stringify({ model, prompt, system, stream: false }),
   });
-
-  if (!response.ok) {
-    const err = await response.json().catch(() => ({}));
-    throw new Error(
-      (err as any).error ??
-      (err as any).detail ??
-      `Ollama returned ${response.status}. Make sure Ollama is running and CORS is configured.`
-    );
-  }
 
   const data = await response.json();
   return (data.response as string) ?? "";
@@ -72,62 +71,38 @@ export async function* ollamaStream(
   model: string,
   ollamaUrl: string = "http://localhost:11434"
 ): AsyncGenerator<string> {
-  const url = `${ollamaUrl.replace(/\/$/, "")}/api/generate`;
-
-  const response = await fetch(url, {
+  const response = await ollamaFetch(ollamaUrl, "/api/generate", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model,
-      prompt,
-      system,
-      stream: true,
-    }),
+    body: JSON.stringify({ model, prompt, system, stream: true }),
   });
-
-  if (!response.ok) {
-    const err = await response.json().catch(() => ({}));
-    throw new Error(
-      (err as any).error ??
-      (err as any).detail ??
-      `Ollama returned ${response.status}. Make sure Ollama is running and CORS is configured.`
-    );
-  }
 
   const reader = response.body?.getReader();
   if (!reader) throw new Error("Ollama: no response body");
 
   const decoder = new TextDecoder();
+  let buffer = ""; // a JSON line can be split across network chunks
 
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
 
-    const chunk = decoder.decode(value, { stream: true });
-    for (const line of chunk.split("\n")) {
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? ""; // keep the unfinished last line for the next read
+    for (const line of lines) {
       const trimmed = line.trim();
       if (!trimmed) continue;
-      try {
-        const parsed = JSON.parse(trimmed) as OllamaChunk;
-        if (parsed.response) yield parsed.response;
-        if (parsed.done) return;
-      } catch {
-        // partial JSON line — skip
-      }
+      const parsed = JSON.parse(trimmed) as OllamaChunk;
+      if (parsed.response) yield parsed.response;
+      if (parsed.done) return;
     }
   }
 }
 
-/**
- * Pings local Ollama to check if it's running.
- * Returns true if reachable, false otherwise.
- */
-export async function pingOllama(ollamaUrl: string = "http://localhost:11434"): Promise<boolean> {
-  try {
-    const url = `${ollamaUrl.replace(/\/$/, "")}/api/tags`;
-    const res = await fetch(url, { method: "GET" });
-    return res.ok;
-  } catch {
-    return false;
-  }
+/** Names of the models installed in the user's Ollama (e.g. "llama3.2:latest"). */
+export async function listOllamaModels(ollamaUrl: string = "http://localhost:11434"): Promise<string[]> {
+  const res = await ollamaFetch(ollamaUrl, "/api/tags");
+  const data = (await res.json()) as { models?: Array<{ name: string }> };
+  return (data.models ?? []).map((m) => m.name);
 }
