@@ -10,7 +10,7 @@
  *   parse → chunk → tag concepts → embed + upsert → seed mastery
  *
  * Updates IngestJob progress in MongoDB after each file.
- * On completion, marks User.hasFiles = true.
+ * On completion, sets User.hasFiles from whether any chunks are stored.
  *
  * All failures are caught per-file — one bad file doesn't abort the job.
  */
@@ -22,6 +22,7 @@ import { embedAndUpsert, deleteFileVectors } from "./embedder.js";
 import { IngestJob, calcJobProgress, deriveJobStatus } from "../models/IngestJob.js";
 import { Mastery } from "../models/Mastery.js";
 import { User } from "../models/User.js";
+import { Chunk as StoredChunk } from "../models/Chunk.js";
 import { getLLMProvider, getEmbeddingProvider, isProviderReachable } from "../providers/factory.js";
 import type { IUser } from "../models/User.js";
 import type { TaggedChunk } from "./conceptTagger.js";
@@ -114,7 +115,7 @@ async function processFile(
   // Re-upload of the same file replaces its old vectors + chunks
   await deleteFileVectors(user.githubId, fileName);
 
-  const { vectorCount, failedChunks } = await embedAndUpsert(
+  const { vectorCount, failedChunks, firstError } = await embedAndUpsert(
     taggedChunks,
     user.githubId,
     fileName,
@@ -128,7 +129,7 @@ async function processFile(
   );
 
   if (vectorCount === 0) {
-    throw new Error("Embedding failed for every chunk — check the embedding provider / Pinecone index");
+    throw new Error(`Embedding failed for every chunk: ${firstError ?? "unknown error"}`);
   }
 
   // ── 5. Seed mastery entries for new concepts ───────────────────────────────
@@ -239,10 +240,10 @@ export async function runIngestion(
     );
   }
 
-  // Mark user as having files (only set, never unset)
+  // hasFiles = the user has at least one chunk actually stored
   await User.updateOne(
     { githubId: user.githubId },
-    { $set: { hasFiles: true } }
+    { $set: { hasFiles: !!(await StoredChunk.exists({ userId: user.githubId })) } }
   );
 
   console.log(`[pipeline] Job ${jobId} complete — status: ${finalJob ? deriveJobStatus(finalJob.files) : "unknown"}`);

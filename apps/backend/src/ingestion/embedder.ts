@@ -76,6 +76,8 @@ export function buildVectorId(
 export interface EmbedAndUpsertResult {
   vectorCount: number;
   failedChunks: number;
+  /** First embed/upsert error, so a total failure can say why */
+  firstError?: string;
 }
 
 /**
@@ -103,6 +105,7 @@ export async function embedAndUpsert(
 
   let vectorCount = 0;
   let failedChunks = 0;
+  let firstError: string | undefined;
 
   // ── Step 1: Embed in batches of 32 ─────────────────────────────────────────
   const allEmbeddings: (number[] | null)[] = new Array(chunks.length).fill(null);
@@ -117,10 +120,9 @@ export async function embedAndUpsert(
         allEmbeddings[i + j] = embeddings[j] ?? null;
       }
     } catch (err) {
-      console.error(
-        `[embedder] Embed batch ${i}–${i + batch.length - 1} failed:`,
-        err instanceof Error ? err.message : err
-      );
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[embedder] Embed batch ${i}–${i + batch.length - 1} failed:`, msg);
+      firstError ??= msg;
       failedChunks += batch.length;
     }
   }
@@ -163,10 +165,9 @@ export async function embedAndUpsert(
       batch.forEach((v) => storedIds.add(v.id));
       onProgress?.(i + batch.length, vectors.length);
     } catch (err) {
-      console.error(
-        `[embedder] Pinecone upsert batch ${i}–${i + batch.length - 1} failed:`,
-        err instanceof Error ? err.message : err
-      );
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[embedder] Pinecone upsert batch ${i}–${i + batch.length - 1} failed:`, msg);
+      firstError ??= msg;
       failedChunks += batch.length;
     }
   }
@@ -189,7 +190,7 @@ export async function embedAndUpsert(
     await Chunk.insertMany(chunkDocs, { ordered: false });
   }
 
-  return { vectorCount, failedChunks };
+  return { vectorCount, failedChunks, ...(firstError ? { firstError } : {}) };
 }
 
 // ── Delete vectors for a file ──────────────────────────────────────────────────

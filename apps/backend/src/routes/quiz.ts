@@ -24,7 +24,7 @@ import { v4 as uuidv4 } from "uuid";
 import { QuizAnswerSchema, QuizNextQuerySchema, QuizScoreUpdateSchema } from "@study-tutor/shared";
 import { authMiddleware } from "../auth/middleware.js";
 import { Mastery, calcNewMasteryScore } from "../models/Mastery.js";
-import { IngestJob, type IIngestFile } from "../models/IngestJob.js";
+import { Chunk } from "../models/Chunk.js";
 import { PendingQuestion } from "../models/PendingQuestion.js";
 import { retrieve } from "../retrieval/retrieve.js";
 import { getQueryEmbeddingProvider, getLLMProvider, isProviderReachable } from "../providers/factory.js";
@@ -41,6 +41,15 @@ import { ProviderError, ProviderAuthError } from "../providers/base.js";
 export const quizRoutes = new Hono();
 
 quizRoutes.use("*", authMiddleware);
+
+/** Concepts of a file, taken from its stored chunks (empty = nothing stored). */
+function fileConceptTags(userId: string, fileName: string): Promise<string[]> {
+  return Chunk.distinct("conceptTags", { userId, fileName });
+}
+
+function noStoredContent(fileName: string): string {
+  return `No stored content for "${fileName}". Its upload failed or happened before chunks were saved — upload it again from the Upload page.`;
+}
 
 /** TTL: questions expire after 10 minutes */
 const QUESTION_TTL_MS = 10 * 60 * 1000;
@@ -93,24 +102,10 @@ quizRoutes.get("/next", async (c) => {
       masteryBefore = doc?.score ?? 0.5;
     } else if (fileName) {
       // Target by File
-      const jobs = await IngestJob.find({
-        userId: user.githubId,
-        "files.fileName": fileName,
-      }).lean();
-
-      const fileConcepts = new Set<string>();
-      for (const job of jobs) {
-        const fileInfo = job.files.find((f: IIngestFile) => f.fileName === fileName);
-        if (fileInfo?.conceptsFound) {
-          fileInfo.conceptsFound.forEach((concept: string) => fileConcepts.add(concept));
-        }
-      }
+      const fileConcepts = new Set(await fileConceptTags(user.githubId, fileName));
 
       if (fileConcepts.size === 0) {
-        return c.json(
-          { error: `No concepts found for file: ${fileName}. The file may still be processing or failed to index.` },
-          404
-        );
+        return c.json({ error: noStoredContent(fileName) }, 404);
       }
 
       const weakest = await Mastery.findOne({
@@ -247,16 +242,9 @@ quizRoutes.get("/next-context", async (c) => {
       targetConcept = requestedConcept;
       masteryBefore = doc?.score ?? 0.5;
     } else if (fileName) {
-      const jobs = await IngestJob.find({ userId: user.githubId, "files.fileName": fileName }).lean();
-      const fileConcepts = new Set<string>();
-      for (const job of jobs) {
-        const fileInfo = job.files.find((f: IIngestFile) => f.fileName === fileName);
-        if (fileInfo?.conceptsFound) {
-          fileInfo.conceptsFound.forEach((concept: string) => fileConcepts.add(concept));
-        }
-      }
+      const fileConcepts = new Set(await fileConceptTags(user.githubId, fileName));
       if (fileConcepts.size === 0) {
-        return c.json({ error: `No concepts found for file: ${fileName}` }, 404);
+        return c.json({ error: noStoredContent(fileName) }, 404);
       }
       const weakest = await Mastery.findOne({ userId: user.githubId, concept: { $in: Array.from(fileConcepts) } })
         .sort({ score: 1 }).lean();

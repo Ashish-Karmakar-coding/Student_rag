@@ -12,7 +12,7 @@ import { v4 as uuidv4 } from "uuid";
 import { authMiddleware } from "../auth/middleware.js";
 import { IngestJob } from "../models/IngestJob.js";
 import { User } from "../models/User.js";
-import { Mastery } from "../models/Mastery.js";
+import { Chunk } from "../models/Chunk.js";
 import { runIngestion, type UploadedFile } from "../ingestion/pipeline.js";
 import { deleteFileVectors } from "../ingestion/embedder.js";
 import {
@@ -128,36 +128,33 @@ ingestRoutes.post("/upload", async (c) => {
 ingestRoutes.get("/files", async (c) => {
   const user = c.var.user;
 
-  const jobs = await IngestJob.find({ userId: user.githubId }).lean();
-  
-  const fileMap = new Map<string, { fileName: string, concepts: string[], subject: string, uploadedAt: string }>();
-  
-  for (const job of jobs) {
-    for (const f of job.files) {
-      if (f.status === "done" || f.status === "processing") {
-        if (!fileMap.has(f.fileName)) {
-          let subject = "general";
-          if (f.conceptsFound && f.conceptsFound.length > 0) {
-            const mastery = await Mastery.findOne({ userId: user.githubId, concept: f.conceptsFound[0] }).lean();
-            if (mastery && mastery.subject) {
-              subject = mastery.subject;
-            }
-          }
-          const createdAt = job.createdAt ? new Date(job.createdAt).toISOString() : new Date().toISOString();
-          fileMap.set(f.fileName, {
-            fileName: f.fileName,
-            concepts: f.conceptsFound || [],
-            subject,
-            uploadedAt: createdAt
-          });
-        }
-      }
-    }
-  }
-  
-  const filesList = Array.from(fileMap.values()).sort((a, b) => new Date(b.uploadedAt).getTime() - new Date(a.uploadedAt).getTime());
-  
-  return c.json(filesList);
+  // Only files whose chunks are actually stored are usable for chat / quiz
+  const groups = await Chunk.aggregate<{
+    _id: string;
+    subject: string;
+    concepts: string[][];
+    uploadedAt: Date;
+  }>([
+    { $match: { userId: user.githubId } },
+    {
+      $group: {
+        _id: "$fileName",
+        subject: { $first: "$subject" },
+        concepts: { $addToSet: "$conceptTags" },
+        uploadedAt: { $min: "$createdAt" },
+      },
+    },
+    { $sort: { uploadedAt: -1 } },
+  ]);
+
+  return c.json(
+    groups.map((g) => ({
+      fileName: g._id,
+      subject: g.subject,
+      concepts: [...new Set(g.concepts.flat())],
+      uploadedAt: new Date(g.uploadedAt).toISOString(),
+    }))
+  );
 });
 
 // ── GET /ingest-status/:jobId ─────────────────────────────────────────────────
@@ -254,19 +251,10 @@ ingestRoutes.delete("/upload/:fileName", async (c) => {
     { $set: { "files.$.status": "error", "files.$.error": "Deleted by user" } }
   );
 
-  // If user has no more files, reset hasFiles
-  const remainingJobs = await IngestJob.countDocuments({
-    userId: user.githubId,
-    status: "done",
-    "files": { $elemMatch: { status: "done", fileName: { $ne: fileName } } },
-  });
-
-  if (remainingJobs === 0) {
-    await User.updateOne(
-      { githubId: user.githubId },
-      { $set: { hasFiles: false } }
-    );
-  }
+  await User.updateOne(
+    { githubId: user.githubId },
+    { $set: { hasFiles: !!(await Chunk.exists({ userId: user.githubId })) } }
+  );
 
   return c.json({ ok: true, message: `Deleted vectors for ${fileName}` });
 });
